@@ -1,0 +1,13 @@
+name: Probe EPG sources
+on:
+  push:
+    branches: [probe-epg]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe
+        run: python3 probe.py
