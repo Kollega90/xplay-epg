@@ -23,6 +23,8 @@ jobs:
         http://only4.tv/epg/epg.xml.gz
         http://only4.tv/epg/epg.xml
         http://1lot.tv/epg/epg.xml
+      # Запасной источник (те же id каналов, что у only4): будущее для каналов, у которых в основном пусто
+      EPG_FALLBACK: https://iptvx.one/epg/epg.xml.gz
     steps:
       - uses: actions/checkout@v4
       - name: Download EPG
@@ -32,12 +34,14 @@ jobs:
             echo "try $u"
             if curl -fL --retry 3 --max-time 600 -o epg.src "$u" && [ -s epg.src ]; then ok=1; break; fi
           done
-          [ "$ok" = 1 ] || { echo "no EPG source reachable"; exit 1; }
-          ls -la epg.src
+          [ "$ok" = 1 ] || { echo "main EPG source not reachable"; rm -f epg.src; }
+          curl -fL --retry 3 --max-time 600 -o epg.fb "$EPG_FALLBACK" || { echo "fallback not reachable"; rm -f epg.fb; }
+          [ -s epg.src ] || [ -s epg.fb ] || { echo "no EPG source reachable"; exit 1; }
+          ls -la epg.src epg.fb 2>/dev/null || true
       - name: Build epg.json and channel files
         run: |
           mkdir -p site
-          python3 build_epg.py epg.src site/epg.json
+          python3 build_epg.py epg.src site/epg.json $( [ -s epg.fb ] && echo epg.fb )
           du -sh site site/ch
       - name: Sanity check
         run: |

@@ -7,7 +7,9 @@
   d/<f>.json       - лёгкая программа канала (-3..+24 ч, описания до 1500 символов) для мгновенных описаний в списке
   ch/<f>.json      - полная программа канала: от 7 суток назад до 7 суток вперёд, с описаниями (для экрана «Программа и архив»)
 
-Использование: python3 build_epg.py вход.xml[.gz] выход.json"""
+Использование: python3 build_epg.py вход.xml[.gz] выход.json [запасной.xml[.gz]]
+  запасной источник (те же id каналов): у каналов без передач на ближайшие FILL_AHEAD_H часов
+  будущее берётся из него; прошлое (архив) остаётся из основного."""
 import sys, os, gzip, json, time, calendar, re, hashlib, xml.etree.ElementTree as ET
 
 HOURS_AHEAD = 24        # главный epg.json: вперёд
@@ -101,30 +103,66 @@ def write_channels(chdir, wide, files, now, desc_max, desc_from):
     return total
 
 
-def main(src, dst):
+def parse(src, wlo, whi):
+    names, wide = {}, {}
+    if not src or not os.path.exists(src) or os.path.getsize(src) == 0: return names, wide
     f = open(src, 'rb')
     magic = f.read(2); f.seek(0)
     if magic == b'\x1f\x8b': f = gzip.GzipFile(fileobj=f)
+    try:
+        for ev, el in ET.iterparse(f, events=('end',)):
+            if el.tag == 'channel':
+                cid = el.get('id')
+                for d in el.findall('display-name'):
+                    if d.text:
+                        names.setdefault(cid, [])
+                        if d.text.strip() not in names[cid]: names[cid].append(d.text.strip())
+                el.clear()
+            elif el.tag == 'programme':
+                a, b = ts(el.get('start')), ts(el.get('stop'))
+                cid = el.get('channel')
+                if a and b and b > wlo and a < whi and cid and not cid.lower().startswith('no_epg'):
+                    t = el.find('title'); d = el.find('desc')
+                    wide.setdefault(cid, []).append([a, b, (t.text or '').strip() if t is not None else '',
+                                                     clean(d.text)[:max(DESC_MAX, CH_DESC_MAX) + 50] if d is not None else ''])
+                el.clear()
+    except ET.ParseError as e:
+        print('parse error in %s: %s (берём, что успели разобрать)' % (src, e))
+    return names, wide
+
+
+FILL_AHEAD_H = 6   # запасной источник: канал без передач на ближайшие N часов в основном берёт будущее из запасного
+
+
+def fill_from(names, wide, names2, wide2, now):
+    # основной источник главный; запасной (те же id каналов) подставляет только будущее у каналов, где в основном пусто.
+    # Каналы, которых нет в основном источнике, не добавляем (если основной не скачался вовсе - запасной становится основным).
+    known = set(names) | set(wide)
+    soon = now + FILL_AHEAD_H * 3600
+    filled = []
+    for cid, l2 in wide2.items():
+        if known and cid not in known: continue
+        l1 = wide.get(cid, [])
+        if any(p[1] > now and p[0] < soon for p in l1): continue
+        fut = [p for p in l2 if p[1] > now]
+        if not any(p[0] < soon for p in fut): continue
+        wide[cid] = [p for p in l1 if p[1] <= now] + fut
+        if not names.get(cid) and names2.get(cid): names[cid] = names2[cid]
+        filled.append(cid)
+    return filled
+
+
+def main(src, dst, src2=None):
     now = int(time.time())
     lo, hi = now - HOURS_BACK * 3600, now + HOURS_AHEAD * 3600
     wlo, whi = now - CH_BACK_H * 3600, now + CH_AHEAD_H * 3600
-    names, wide = {}, {}
-    for ev, el in ET.iterparse(f, events=('end',)):
-        if el.tag == 'channel':
-            cid = el.get('id')
-            for d in el.findall('display-name'):
-                if d.text:
-                    names.setdefault(cid, [])
-                    if d.text.strip() not in names[cid]: names[cid].append(d.text.strip())
-            el.clear()
-        elif el.tag == 'programme':
-            a, b = ts(el.get('start')), ts(el.get('stop'))
-            cid = el.get('channel')
-            if a and b and b > wlo and a < whi and cid and not cid.lower().startswith('no_epg'):
-                t = el.find('title'); d = el.find('desc')
-                wide.setdefault(cid, []).append([a, b, (t.text or '').strip() if t is not None else '',
-                                                 clean(d.text)[:max(DESC_MAX, CH_DESC_MAX) + 50] if d is not None else ''])
-            el.clear()
+    names, wide = parse(src, wlo, whi)
+    print('main source: %d channels, %d with programmes' % (len(names), len(wide)))
+    if src2:
+        names2, wide2 = parse(src2, wlo, whi)
+        print('fallback source: %d channels, %d with programmes' % (len(names2), len(wide2)))
+        filled = fill_from(names, wide, names2, wide2, now)
+        print('filled from fallback: %d channels%s' % (len(filled), (' (' + ', '.join(sorted(filled)[:15]) + (' ...' if len(filled) > 15 else '') + ')') if filled else ''))
     out, used, files = {}, {}, {}
     for cid in list(wide):
         lst = drop_umbrella(dedupe(sorted(wide[cid], key=lambda x: x[0])))
@@ -173,5 +211,5 @@ def main(src, dst):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3: sys.exit(__doc__)
-    main(sys.argv[1], sys.argv[2])
+    if len(sys.argv) not in (3, 4): sys.exit(__doc__)
+    main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else None)
