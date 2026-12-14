@@ -132,6 +132,8 @@ def parse(src, wlo, whi):
 
 
 FILL_AHEAD_H = 6   # запасной источник: канал без передач на ближайшие N часов в основном берёт будущее из запасного
+TAIL_AHEAD_H = 24  # 2026-12-14: основной обрывается раньше, чем через N часов, — продолжаем программу запасным после его конца
+                   # (14.12 сборка 05:59 из only4 закончилась до вечера, а GitHub пропустил 4 запуска — на ТВ к 23:00 программы не было)
 
 
 def fill_from(names, wide, names2, wide2, now):
@@ -139,16 +141,27 @@ def fill_from(names, wide, names2, wide2, now):
     # Каналы, которых нет в основном источнике, не добавляем (если основной не скачался вовсе - запасной становится основным).
     known = set(names) | set(wide)
     soon = now + FILL_AHEAD_H * 3600
+    tail = now + TAIL_AHEAD_H * 3600
     filled = []
+    tailed = []
     for cid, l2 in wide2.items():
         if known and cid not in known: continue
         l1 = wide.get(cid, [])
-        if any(p[1] > now and p[0] < soon for p in l1): continue
+        if any(p[1] > now and p[0] < soon for p in l1):
+            # основной на ближайшие часы есть — но если он кончается раньше TAIL_AHEAD_H, продолжаем запасным с его конца
+            end = max(p[1] for p in l1)
+            if end >= tail: continue
+            ext = [p for p in l2 if p[0] >= end - 60 and p[1] > end]
+            if not ext: continue
+            wide[cid] = l1 + ext
+            tailed.append(cid)
+            continue
         fut = [p for p in l2 if p[1] > now]
         if not any(p[0] < soon for p in fut): continue
         wide[cid] = [p for p in l1 if p[1] <= now] + fut
         if not names.get(cid) and names2.get(cid): names[cid] = names2[cid]
         filled.append(cid)
+    print('tail-extended from fallback: %d channels' % len(tailed))
     return filled
 
 
