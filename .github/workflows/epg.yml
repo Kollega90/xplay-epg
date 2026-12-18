@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: true   # (cache eo сохраняется в конце задания build)
 
 jobs:
   build:
@@ -57,6 +57,47 @@ jobs:
           assert total < 600 * 1024 * 1024, 'site too big'
           print('ok channels', len(d['c']), 'files', len(files), 'MB %.1f' % (total / 1048576.0))
           PY
+      # 2026-12-18: epg.one (iLook/Edem: url-tvg cdn.epg.one) — отдельно в site/eo/, раз в 6 ч (между сборками — из кэша).
+      # Ошибка здесь не мешает выкладке only4.
+      - name: epg.one bucket
+        id: eob
+        run: echo "b=$(date -u +%Y%m%d)-$(( 10#$(date -u +%H) / 6 ))" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: eo
+          key: eo-${{ steps.eob.outputs.b }}
+          restore-keys: eo-
+      - name: Build epg.one (site/eo)
+        continue-on-error: true
+        env:
+          EO_URLS: >-
+            http://epg.one/epg.xml.gz
+            http://cdn.epg.one/epg.xml.gz
+        run: |
+          B='${{ steps.eob.outputs.b }}'
+          if [ -s eo/epg.json ] && [ "$(cat eo/.b 2>/dev/null)" = "$B" ]; then echo "epg.one: cache $B"; exit 0; fi
+          ok=0
+          for u in $EO_URLS; do
+            echo "try $u"
+            if curl -fL --retry 3 --max-time 900 -o eo.src "$u" && [ -s eo.src ]; then ok=1; break; fi
+          done
+          [ "$ok" = 1 ] || { echo "epg.one not reachable, keep old"; exit 0; }
+          rm -rf eo.new && mkdir -p eo.new
+          EPG_ICONS=1 EPG_KEEP_EMPTY=1 EPG_MAX_TOTAL_MB=270 python3 build_epg.py eo.src eo.new/epg.json
+          python3 - <<'PY'
+          import json, os
+          d = json.load(open('eo.new/epg.json', encoding='utf-8'))
+          nf = sum(1 for v in d['c'].values() if v.get('f'))
+          files = [f for f in os.listdir('eo.new/ch') if f.endswith('.json')]
+          assert nf > 300 and nf == len(files), 'eo check failed: %d / %d' % (nf, len(files))
+          print('eo ok channels', len(d['c']), 'with programmes', nf)
+          PY
+          echo "$B" > eo.new/.b
+          rm -rf eo && mv eo.new eo
+          du -sh eo eo/ch
+      - name: Add epg.one to site
+        run: |
+          if [ -s eo/epg.json ]; then mkdir -p site/eo && cp -r eo/epg.json eo/d eo/ch site/eo/ && du -sh site; else echo "no epg.one yet"; fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -8,11 +8,14 @@
   ch/<f>.json      - полная программа канала: от 7 суток назад до 7 суток вперёд, с описаниями (для экрана «Программа и архив»)
 
 Использование: python3 build_epg.py вход.xml[.gz] выход.json [запасной.xml[.gz]]
+  переменные (2026-12-18, сборка epg.one для iLook/Edem): EPG_ICONS=1 — у канала поле i (логотип из <icon src>);
+  EPG_KEEP_EMPTY=1 — в epg.json и каналы без передач (n + i, без f/p: логотип и сопоставление);
+  EPG_HOURS_AHEAD — главный epg.json вперёд, часов (по умолчанию 24)
   запасной источник (те же id каналов): у каналов без передач на ближайшие FILL_AHEAD_H часов
   будущее берётся из него; прошлое (архив) остаётся из основного."""
 import sys, os, gzip, json, time, calendar, re, hashlib, xml.etree.ElementTree as ET
 
-HOURS_AHEAD = 24        # главный epg.json: вперёд
+HOURS_AHEAD = int(os.environ.get('EPG_HOURS_AHEAD', '24'))   # главный epg.json: вперёд
 HOURS_BACK = 3          # главный epg.json: назад (на случай ушедших часов пояса/задержки)
 DESC_FOR = 0            # главный epg.json без описаний (как OTT: описания приложение догружает из d/<f>.json для видимых строк). Было 1 — главный файл ~6.7 МБ > лимита localStorage ТВ
 DESC_MAX = 1500
@@ -24,6 +27,8 @@ CH_BACK_H = 7 * 24 + 2  # файлы каналов: назад (архив у �
 CH_AHEAD_H = 7 * 24 + 2  # файлы каналов: вперёд (как у OTTPlay — неделя; сколько реально, зависит от источника)
 CH_DESC_AHEAD_H = 7 * 24 + 2   # 1.7.64: описания у будущих передач на всю неделю (было 48 ч; ch/ ~133 → ~200 МБ, предел MAX_TOTAL)
 CH_DESC_MAX = 1500
+ICONS = os.environ.get('EPG_ICONS') == '1'
+KEEP_EMPTY = os.environ.get('EPG_KEEP_EMPTY') == '1'
 MAX_TOTAL = int(os.environ.get('EPG_MAX_TOTAL_MB', '300')) * 1024 * 1024   # предел суммарного размера файлов каналов
 # если файлы получаются слишком большими: (длина описания, описания только у передач, закончившихся не раньше N секунд назад; None = у всех)
 LEVELS = [(CH_DESC_MAX, None), (400, None), (200, 36 * 3600), (0, 0)]
@@ -103,6 +108,9 @@ def write_channels(chdir, wide, files, now, desc_max, desc_from):
     return total
 
 
+ICON = {}   # id канала -> адрес логотипа (<icon src>), только при EPG_ICONS=1
+
+
 def parse(src, wlo, whi):
     names, wide = {}, {}
     if not src or not os.path.exists(src) or os.path.getsize(src) == 0: return names, wide
@@ -117,6 +125,9 @@ def parse(src, wlo, whi):
                     if d.text:
                         names.setdefault(cid, [])
                         if d.text.strip() not in names[cid]: names[cid].append(d.text.strip())
+                if ICONS and cid not in ICON:
+                    ic = el.find('icon')
+                    if ic is not None and ic.get('src'): ICON[cid] = ic.get('src').strip()
                 el.clear()
             elif el.tag == 'programme':
                 a, b = ts(el.get('start')), ts(el.get('stop'))
@@ -192,6 +203,15 @@ def main(src, dst, src2=None):
             else:
                 p[3] = ''
         out[cid] = {'n': names.get(cid, []), 'f': files[cid], 'p': [p if p[3] else p[:3] for p in main_l]}
+        if cid in ICON: out[cid]['i'] = ICON[cid]
+    if KEEP_EMPTY:
+        ne = 0
+        for cid in names:
+            if cid in out or cid.lower().startswith('no_epg'): continue
+            out[cid] = {'n': names[cid]}
+            if cid in ICON: out[cid]['i'] = ICON[cid]
+            ne += 1
+        print('channels without programmes kept (names/icons): %d' % ne)
     with open(dst, 'w', encoding='utf-8') as o:
         json.dump({'v': 1, 'g': now, 'c': out}, o, ensure_ascii=False, separators=(',', ':'))
     # d/<f>.json: передачи от -3 ч до +24 ч с описаниями (5-15 КБ) - приложение заранее грузит их для видимой страницы списка (как OTT)
@@ -217,7 +237,7 @@ def main(src, dst, src2=None):
         total = write_channels(chdir, wide, files, now, desc_max, desc_from)
         print('channel files: desc_max=%s total=%.1f MB' % (desc_max, total / 1048576.0))
         if total <= MAX_TOTAL: break
-    n = sum(len(v['p']) for v in out.values())
+    n = sum(len(v.get('p', [])) for v in out.values())
     nw = sum(len(v) for v in wide.values())
     print('channels with programmes:', len(out), 'main programmes:', n, 'channel files:', len(wide), 'file programmes:', nw)
     print('epg.json: %.1f MB, ch/: %.1f MB' % (os.path.getsize(dst) / 1048576.0, total / 1048576.0))
