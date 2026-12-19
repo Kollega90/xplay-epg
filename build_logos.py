@@ -2,11 +2,13 @@
 """2026-12-19: логотипы epg.one -> на github.io (ТВ не достаёт epg.one/img: таймаут 90 с).
 python3 build_logos.py <eo.new/epg.json> <eo.new/logo> [<старый eo/logo>]
 Поле i каждого канала заменяется на BASE + имя файла; не скачался — поле i убирается."""
-import sys, os, json, hashlib, shutil, urllib.request
+import sys, os, json, hashlib, shutil, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 BASE = 'https://kollega90.github.io/xplay-epg/eo/logo/'
 MAXB = 150 * 1024
 TOTAL = 80 * 1024 * 1024
+DEADLINE = time.time() + 480   # общий бюджет 8 мин; не успели — без логотипа (дозагрузим в следующем запуске)
+FAILS = [0]
 src, out, old = sys.argv[1], sys.argv[2], (sys.argv[3] if len(sys.argv) > 3 else '')
 d = json.load(open(src, encoding='utf-8'))
 os.makedirs(out, exist_ok=True)
@@ -25,8 +27,9 @@ def get(item):
     if old and os.path.exists(os.path.join(old, f)):
         shutil.copy(os.path.join(old, f), dst); return u, f, 'cache'
     for cand in (u, u.replace('http://', 'https://', 1)):
+        if time.time() > DEADLINE: break
         try:
-            r = urllib.request.urlopen(urllib.request.Request(cand, headers={'User-Agent': 'Mozilla/5.0'}), timeout=15)
+            r = urllib.request.urlopen(urllib.request.Request(cand, headers={'User-Agent': 'Mozilla/5.0'}), timeout=8)
             b = r.read(MAXB + 1)
             if 0 < len(b) <= MAXB:
                 open(dst, 'wb').write(b); return u, f, 'ok'
