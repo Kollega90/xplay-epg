@@ -65,8 +65,8 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: eo
-          key: eo-${{ steps.eob.outputs.b }}
-          restore-keys: eo-
+          key: eo2-${{ steps.eob.outputs.b }}
+          restore-keys: eo2-
       - name: Build epg.one (site/eo)
         continue-on-error: true
         env:
@@ -92,12 +92,13 @@ jobs:
           assert nf > 300 and nf == len(files), 'eo check failed: %d / %d' % (nf, len(files))
           print('eo ok channels', len(d['c']), 'with programmes', nf)
           PY
+          python3 build_logos.py eo.new/epg.json eo.new/logo eo/logo || echo "logos failed, epg.json keeps original i"
           echo "$B" > eo.new/.b
           rm -rf eo && mv eo.new eo
           du -sh eo eo/ch
       - name: Add epg.one to site
         run: |
-          if [ -s eo/epg.json ]; then mkdir -p site/eo && cp -r eo/epg.json eo/d eo/ch site/eo/ && du -sh site; else echo "no epg.one yet"; fi
+          if [ -s eo/epg.json ]; then mkdir -p site/eo && cp -r eo/epg.json eo/d eo/ch site/eo/ && { [ -d eo/logo ] && cp -r eo/logo site/eo/ || true; } && du -sh site; else echo "no epg.one yet"; fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
